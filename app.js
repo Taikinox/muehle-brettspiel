@@ -25,6 +25,8 @@ const state = {
   mustRemove: false,
   aiPlannedRemoval: null,
   gameOver: false,
+  winner: null,
+  gameOverReason: null,
   aiThinking: false,
   lastMove: null,
   aiExperience: readExperience(),
@@ -35,12 +37,30 @@ const state = {
   moveAnimationFrame: null
 };
 
+const PEER_SCRIPT_URL = "https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js";
+const PEER_SCRIPT_TIMEOUT_MS = 15000;
+const PEER_OPEN_TIMEOUT_MS = 20000;
+const ONLINE_CONNECTION_TIMEOUT_MS = 20000;
+let onlinePeer = null;
+let onlineConnection = null;
+let onlineRole = null;
+let peerScriptPromise = null;
+let onlinePeerOpenTimer = null;
+let onlineConnectionTimer = null;
+
 const ui = {
   mode: dom.getElementById("game-mode"),
   whiteCaption: dom.getElementById("white-caption"),
+  whiteName: dom.getElementById("white-name"),
   blackCaption: dom.getElementById("black-caption"),
   blackName: dom.getElementById("black-name"),
   aiLearning: dom.getElementById("ai-learning"),
+  onlinePanel: dom.getElementById("online-panel"),
+  onlineStatus: dom.getElementById("online-status"),
+  createInvite: dom.getElementById("create-invite"),
+  inviteDetails: dom.getElementById("invite-details"),
+  inviteLink: dom.getElementById("invite-link"),
+  copyInvite: dom.getElementById("copy-invite"),
   aiLevelSelect: dom.getElementById("ai-level-select"),
   board: dom.getElementById("positions"),
   status: dom.getElementById("status"),
@@ -201,10 +221,338 @@ function playerName(player) {
 
 function syncModeUi() {
   const localGame = state.mode === "local";
-  ui.whiteCaption.textContent = localGame ? "Spieler 1" : "Du spielst";
-  ui.blackCaption.textContent = localGame ? "Spieler 2" : "Dein Gegner";
-  ui.blackName.textContent = localGame ? "Schwarz" : "Schwarz · KI";
-  ui.aiLearning.hidden = localGame;
+  const onlineGame = state.mode === "online";
+  if (onlineGame) {
+    const guest = onlineRole === "guest";
+    ui.whiteCaption.textContent = guest ? "Dein Gegner" : "Du spielst";
+    ui.whiteName.textContent = guest ? "Weiß · Gastgeber" : "Weiß";
+    ui.blackCaption.textContent = guest ? "Du spielst" : "Eingeladener Spieler";
+    ui.blackName.textContent = guest ? "Schwarz" : "Schwarz · Mitspieler";
+  } else {
+    ui.whiteCaption.textContent = localGame ? "Spieler 1" : "Du spielst";
+    ui.whiteName.textContent = "Weiß";
+    ui.blackCaption.textContent = localGame ? "Spieler 2" : "Dein Gegner";
+    ui.blackName.textContent = localGame ? "Schwarz" : "Schwarz · KI";
+  }
+  ui.aiLearning.hidden = localGame || onlineGame;
+  ui.onlinePanel.hidden = !onlineGame;
+  if (!onlineGame) ui.inviteDetails.hidden = true;
+  ui.createInvite.hidden = !onlineGame || onlineRole === "guest" || Boolean(onlinePeer);
+}
+
+function getLocalOnlinePlayer() {
+  return onlineRole === "guest" ? "black" : "white";
+}
+
+function setOnlineStatus(message) {
+  ui.onlineStatus.textContent = message;
+}
+
+function clearOnlinePeerOpenTimer() {
+  if (onlinePeerOpenTimer !== null) {
+    window.clearTimeout(onlinePeerOpenTimer);
+    onlinePeerOpenTimer = null;
+  }
+}
+
+function clearOnlineConnectionTimer() {
+  if (onlineConnectionTimer !== null) {
+    window.clearTimeout(onlineConnectionTimer);
+    onlineConnectionTimer = null;
+  }
+}
+
+function closeOnlineSession() {
+  clearOnlinePeerOpenTimer();
+  clearOnlineConnectionTimer();
+
+  const connection = onlineConnection;
+  onlineConnection = null;
+  if (connection) connection.close();
+
+  const peer = onlinePeer;
+  onlinePeer = null;
+  if (peer) peer.destroy();
+  onlineRole = null;
+}
+
+function loadPeerJs() {
+  if (window.Peer) return Promise.resolve(window.Peer);
+  if (peerScriptPromise) return peerScriptPromise;
+
+  peerScriptPromise = new Promise((resolve, reject) => {
+    const script = dom.createElement("script");
+    let settled = false;
+    const timeout = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      script.remove();
+      reject(new Error("PeerJS konnte nicht rechtzeitig geladen werden."));
+    }, PEER_SCRIPT_TIMEOUT_MS);
+    script.src = PEER_SCRIPT_URL;
+    script.async = true;
+    script.onload = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      if (window.Peer) resolve(window.Peer);
+      else reject(new Error("PeerJS wurde geladen, ist aber nicht verfügbar."));
+    };
+    script.onerror = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      reject(new Error("PeerJS konnte nicht geladen werden."));
+    };
+    dom.head.appendChild(script);
+  }).catch(error => {
+    peerScriptPromise = null;
+    throw error;
+  });
+  return peerScriptPromise;
+}
+
+function createPeer(role, hostId = null) {
+  loadPeerJs().then(PeerConstructor => {
+    if (state.mode !== "online" || onlineRole !== role) return;
+
+    const peer = new PeerConstructor();
+    onlinePeer = peer;
+    onlinePeerOpenTimer = window.setTimeout(() => {
+      if (peer !== onlinePeer || peer.open) return;
+      onlinePeer = null;
+      onlinePeerOpenTimer = null;
+      peer.destroy();
+      if (role === "host") ui.createInvite.hidden = false;
+      setOnlineStatus(role === "host"
+        ? "Der Online-Dienst antwortet nicht. Prüfe die Internetverbindung und versuche es erneut."
+        : "Der Online-Dienst antwortet nicht. Öffne den Einladungslink erneut, sobald die Verbindung verfügbar ist.");
+    }, PEER_OPEN_TIMEOUT_MS);
+    peer.on("open", peerId => {
+      if (peer !== onlinePeer) return;
+      clearOnlinePeerOpenTimer();
+      if (role === "host") {
+        const inviteUrl = new URL(window.location.href);
+        inviteUrl.searchParams.delete("join");
+        inviteUrl.searchParams.set("join", peerId);
+        inviteUrl.hash = "";
+        ui.inviteLink.value = inviteUrl.href;
+        ui.inviteDetails.hidden = false;
+        setOnlineStatus("Einladung bereit. Sende den Link an deinen Mitspieler.");
+      } else {
+        const connection = peer.connect(hostId, { reliable: true });
+        bindOnlineConnection(connection, "guest");
+      }
+    });
+    peer.on("connection", connection => {
+      if (peer !== onlinePeer || role !== "host" || state.mode !== "online") {
+        connection.close();
+        return;
+      }
+      if (onlineConnection) {
+        connection.close();
+        return;
+      }
+      bindOnlineConnection(connection, "host");
+    });
+    peer.on("error", error => {
+      if (peer !== onlinePeer) return;
+      clearOnlinePeerOpenTimer();
+      if (role === "host") ui.createInvite.hidden = false;
+      setOnlineStatus(`Online-Verbindung fehlgeschlagen: ${error.message}`);
+    });
+  }).catch(error => {
+    if (state.mode !== "online" || onlineRole !== role) return;
+    if (role === "host") ui.createInvite.hidden = false;
+    setOnlineStatus(`Online-Spiel konnte nicht gestartet werden: ${error.message}`);
+  });
+}
+
+function startOnlineHost() {
+  closeOnlineSession();
+  onlineRole = "host";
+  ui.createInvite.hidden = true;
+  ui.inviteDetails.hidden = true;
+  ui.inviteLink.value = "";
+  setOnlineStatus("Einladungslink wird erstellt …");
+  createPeer("host");
+}
+
+function startOnlineGuest(hostId) {
+  closeOnlineSession();
+  onlineRole = "guest";
+  ui.createInvite.hidden = true;
+  ui.inviteDetails.hidden = true;
+  setOnlineStatus("Verbinde mit dem Gastgeber …");
+  createPeer("guest", hostId);
+}
+
+function bindOnlineConnection(connection, role) {
+  if (onlineConnection) {
+    connection.close();
+    return;
+  }
+  onlineConnection = connection;
+  onlineConnectionTimer = window.setTimeout(() => {
+    if (onlineConnection !== connection || connection.open) return;
+    onlineConnection = null;
+    onlineConnectionTimer = null;
+    connection.close();
+    setOnlineStatus(role === "host"
+      ? "Der Mitspieler konnte nicht rechtzeitig verbunden werden. Teile den Einladungslink erneut."
+      : "Verbindung zum Gastgeber fehlgeschlagen. Öffne den Einladungslink erneut.");
+    render();
+  }, ONLINE_CONNECTION_TIMEOUT_MS);
+  connection.on("open", () => {
+    if (onlineConnection !== connection) return;
+    clearOnlineConnectionTimer();
+    if (role === "host") {
+      setOnlineStatus("Mitspieler verbunden. Du spielst Weiß.");
+      broadcastOnlineState();
+    } else {
+      setOnlineStatus("Verbunden. Du spielst Schwarz.");
+      connection.send({ type: "request-state" });
+    }
+    render();
+  });
+  connection.on("data", message => handleOnlineMessage(connection, message));
+  connection.on("close", () => {
+    if (onlineConnection !== connection) return;
+    clearOnlineConnectionTimer();
+    onlineConnection = null;
+    setOnlineStatus(role === "host"
+      ? "Mitspieler getrennt. Der Einladungslink kann erneut verwendet werden."
+      : "Verbindung getrennt. Öffne den Einladungslink erneut, um wieder beizutreten.");
+    render();
+  });
+  connection.on("error", error => {
+    if (onlineConnection === connection) {
+      setOnlineStatus(`Verbindungsfehler: ${error.message}`);
+    }
+  });
+}
+
+function isValidOnlineSnapshot(snapshot) {
+  const validPlayer = player =>
+    player === "white" || player === "black" || player === "draw" || player === null;
+  const validLastMove = move => move === null || (
+    move && Number.isInteger(move.to) && move.to >= 0 && move.to < points.length &&
+    (move.from === null ||
+      (Number.isInteger(move.from) && move.from >= 0 && move.from < points.length))
+  );
+  return snapshot && snapshot.type === "state" &&
+    Array.isArray(snapshot.board) && snapshot.board.length === points.length &&
+    snapshot.board.every(piece => piece === null || piece === "white" || piece === "black") &&
+    (snapshot.currentPlayer === "white" || snapshot.currentPlayer === "black") &&
+    (snapshot.phase === "placement" || snapshot.phase === "movement") &&
+    ["white", "black"].every(player =>
+      Number.isInteger(snapshot.reserves && snapshot.reserves[player]) &&
+      snapshot.reserves[player] >= 0 && snapshot.reserves[player] <= 9 &&
+      Number.isInteger(snapshot.captured && snapshot.captured[player]) &&
+      snapshot.captured[player] >= 0 && snapshot.captured[player] <= 9
+    ) &&
+    (snapshot.selected === null ||
+      (Number.isInteger(snapshot.selected) &&
+        snapshot.selected >= 0 && snapshot.selected < points.length)) &&
+    typeof snapshot.mustRemove === "boolean" &&
+    typeof snapshot.gameOver === "boolean" &&
+    validPlayer(snapshot.winner) &&
+    (snapshot.gameOverReason === null ||
+      snapshot.gameOverReason === "blocked" ||
+      snapshot.gameOverReason === "too-few-pieces") &&
+    validLastMove(snapshot.lastMove) &&
+    typeof snapshot.status === "string" && snapshot.status.length <= 200;
+}
+
+function handleOnlineMessage(connection, message) {
+  if (connection !== onlineConnection || !message || typeof message !== "object") return;
+  if (onlineRole === "host") {
+    if (message.type === "request-state") {
+      broadcastOnlineState();
+    } else if (message.type === "position" &&
+        Number.isInteger(message.index) && message.index >= 0 &&
+        message.index < points.length && state.currentPlayer === "black" &&
+        !state.gameOver) {
+      handlePosition(message.index, true);
+    }
+    return;
+  }
+
+  if (onlineRole !== "guest" || !isValidOnlineSnapshot(message)) return;
+  applyOnlineState(message);
+}
+
+function broadcastOnlineState() {
+  if (state.mode !== "online" || onlineRole !== "host" ||
+      !onlineConnection || !onlineConnection.open) return;
+  onlineConnection.send({
+    type: "state",
+    board: [...state.board],
+    currentPlayer: state.currentPlayer,
+    phase: state.phase,
+    reserves: { ...state.reserves },
+    captured: { ...state.captured },
+    selected: state.selected,
+    mustRemove: state.mustRemove,
+    gameOver: state.gameOver,
+    winner: state.winner,
+    gameOverReason: state.gameOverReason,
+    lastMove: state.lastMove ? { ...state.lastMove } : null,
+    status: ui.status.textContent
+  });
+}
+
+function applyOnlineState(snapshot) {
+  if (!isValidOnlineSnapshot(snapshot)) return;
+  const previousBoard = state.board;
+  const movedPiece = snapshot.lastMove && snapshot.lastMove.from !== null
+    ? previousBoard[snapshot.lastMove.from]
+    : null;
+  const shouldAnimate = movedPiece &&
+    snapshot.board[snapshot.lastMove.from] === null &&
+    snapshot.board[snapshot.lastMove.to] === movedPiece;
+
+  state.board = [...snapshot.board];
+  state.currentPlayer = snapshot.currentPlayer;
+  state.phase = snapshot.phase;
+  state.reserves = { ...snapshot.reserves };
+  state.captured = { ...snapshot.captured };
+  state.selected = snapshot.selected;
+  state.mustRemove = snapshot.mustRemove;
+  state.gameOver = snapshot.gameOver;
+  state.winner = snapshot.winner;
+  state.gameOverReason = snapshot.gameOverReason;
+  state.lastMove = snapshot.lastMove ? { ...snapshot.lastMove } : null;
+  state.aiThinking = false;
+  setStatus(snapshot.status);
+  syncModeUi();
+  updateGameResult();
+  render();
+  if (shouldAnimate) animatePieceMove(snapshot.lastMove, movedPiece);
+}
+
+function updateGameResult() {
+  if (!state.gameOver) {
+    ui.result.hidden = true;
+    return;
+  }
+
+  if (state.winner === "draw") {
+    ui.winner.textContent = "Unentschieden";
+    ui.resultDetail.textContent = "Ein neues Spiel beginnt gleich.";
+  } else {
+    const winnerName = playerName(state.winner);
+    const loserName = playerName(otherPlayer(state.winner));
+    ui.winner.textContent = winnerName;
+    if (state.gameOverReason === "blocked") {
+      ui.resultDetail.textContent = `hat gewonnen – ${loserName} hatte keinen legalen Zug.`;
+    } else if (state.gameOverReason === "too-few-pieces") {
+      ui.resultDetail.textContent = `hat gewonnen – ${loserName} hatte weniger als drei Steine.`;
+    } else {
+      ui.resultDetail.textContent = "hat gewonnen";
+    }
+  }
+  ui.result.hidden = false;
 }
 
 function render() {
@@ -234,7 +582,10 @@ function render() {
     }
 
     let valid = false;
-    const humanTurn = state.mode === "local" || state.currentPlayer === "white";
+    const humanTurn = state.mode === "local" ||
+      (state.mode === "online"
+        ? state.currentPlayer === getLocalOnlinePlayer()
+        : state.currentPlayer === "white");
     if (!state.gameOver && humanTurn && !state.aiThinking) {
       if (state.mustRemove) {
         valid = getRemovablePieces(otherPlayer(state.currentPlayer)).includes(index);
@@ -252,9 +603,27 @@ function render() {
   renderExperience();
 }
 
-function handlePosition(index) {
-  if (state.gameOver || state.aiThinking ||
-      (state.mode === "ai" && state.currentPlayer === "black")) return;
+function handlePosition(index, fromRemote = false) {
+  if (state.gameOver || state.aiThinking) return;
+  if (state.mode === "ai" && state.currentPlayer === "black" && !fromRemote) return;
+  if (state.mode === "online") {
+    if (fromRemote) {
+      if (onlineRole !== "host" || state.currentPlayer !== "black" ||
+          !onlineConnection || !onlineConnection.open) return;
+    } else if (onlineRole === "guest") {
+      if (state.currentPlayer === "black" && onlineConnection &&
+          onlineConnection.open) {
+        onlineConnection.send({ type: "position", index });
+      } else if (!onlineConnection || !onlineConnection.open) {
+        setStatus("Warte auf die Verbindung zum Gastgeber.");
+      }
+      return;
+    } else if (onlineRole !== "host" || state.currentPlayer !== "white") {
+      return;
+    }
+  } else if (fromRemote) {
+    return;
+  }
   const player = state.currentPlayer;
 
   if (state.mustRemove) {
@@ -277,6 +646,7 @@ function handlePosition(index) {
       state.selected = index;
       setStatus("Wähle ein benachbartes freies Feld");
       render();
+      broadcastOnlineState();
     } else if (state.board[index] === player) {
       setStatus("Dieser Stein hat gerade keinen freien Zug");
     }
@@ -287,6 +657,7 @@ function handlePosition(index) {
     if (getLegalMoves(player).some(move => move.from === index)) {
       state.selected = index;
       render();
+      broadcastOnlineState();
     } else {
       setStatus("Dieser Stein hat gerade keinen freien Zug");
     }
@@ -308,10 +679,12 @@ function placePiece(index, player) {
 
   if (getNewMill(player, index, previousMills)) {
     handleNewMill(player);
+    broadcastOnlineState();
     return;
   }
 
   finishTurn(player);
+  broadcastOnlineState();
 }
 
 function handleNewMill(player) {
@@ -323,7 +696,7 @@ function handleNewMill(player) {
   }
 
   state.mustRemove = true;
-  if (player === "white" || state.mode === "local") {
+  if (player === "white" || state.mode === "local" || state.mode === "online") {
     setStatus(`${playerName(player)} bildet eine Mühle! Entferne genau einen ${playerName(victim)}-Stein.`);
     render();
   } else {
@@ -344,11 +717,13 @@ function makeMove(move, player) {
   if (getNewMill(player, move.to, previousMills)) {
     handleNewMill(player);
     animatePieceMove(move, player);
+    broadcastOnlineState();
     return;
   }
 
   finishTurn(player);
   animatePieceMove(move, player);
+  broadcastOnlineState();
 }
 
 function clearPieceMoveAnimation() {
@@ -431,9 +806,11 @@ function removePiece(index, player) {
 
   if (state.phase === "movement" && countPieces(victim) < 3) {
     endGame(player, "too-few-pieces");
+    broadcastOnlineState();
     return;
   }
   finishTurn(player);
+  broadcastOnlineState();
 }
 
 function finishTurn(player) {
@@ -772,6 +1149,8 @@ function endGame(winner, reason = null) {
   window.clearTimeout(state.aiTimer);
   window.clearTimeout(state.restartTimer);
   state.gameOver = true;
+  state.winner = winner;
+  state.gameOverReason = reason;
   state.aiThinking = false;
   state.mustRemove = false;
   state.selected = null;
@@ -822,18 +1201,45 @@ function newGame() {
   state.aiPlannedRemoval = null;
   state.mustRemove = false;
   state.gameOver = false;
+  state.winner = null;
+  state.gameOverReason = null;
   state.aiThinking = false;
   state.lastMove = null;
   ui.result.hidden = true;
   syncModeUi();
-  setStatus(state.mode === "local"
-    ? `Weiß am Zug – Setzphase (${state.reserves.white} noch ungesetzt)`
-    : `Setzphase: Setze einen Stein (${state.reserves.white} noch ungesetzt)`);
+  if (state.mode === "local") {
+    setStatus(`Weiß am Zug – Setzphase (${state.reserves.white} noch ungesetzt)`);
+  } else if (state.mode === "online") {
+    setStatus(onlineRole === "guest"
+      ? "Verbinde mit dem Gastgeber …"
+      : "Erstelle eine Einladung, um mitzuspielen.");
+  } else {
+    setStatus(`Setzphase: Setze einen Stein (${state.reserves.white} noch ungesetzt)`);
+  }
   render();
+  broadcastOnlineState();
+}
+
+function requestNewGame() {
+  if (state.mode === "online" && onlineRole === "guest") {
+    setStatus("Nur der Gastgeber kann ein neues Spiel starten.");
+    return;
+  }
+  newGame();
+}
+
+function clearJoinParameter() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("join")) return;
+  url.searchParams.delete("join");
+  window.history.replaceState(null, "", url);
 }
 
 ui.mode.addEventListener("change", () => {
-  state.mode = ui.mode.value === "local" ? "local" : "ai";
+  closeOnlineSession();
+  clearJoinParameter();
+  state.mode = ui.mode.value;
+  onlineRole = state.mode === "online" ? "host" : null;
   newGame();
 });
 ui.aiLevelSelect.addEventListener("change", () => {
@@ -843,9 +1249,37 @@ ui.aiLevelSelect.addEventListener("change", () => {
   localStorage.setItem("muhle-ai-experience", String(state.aiExperience));
   renderExperience();
 });
-dom.getElementById("new-game").addEventListener("click", newGame);
-dom.getElementById("play-again").addEventListener("click", newGame);
+ui.createInvite.addEventListener("click", startOnlineHost);
+ui.copyInvite.addEventListener("click", () => {
+  if (!ui.inviteLink.value) return;
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(ui.inviteLink.value)
+      .then(() => setOnlineStatus("Einladungslink wurde kopiert."))
+      .catch(() => {
+        ui.inviteLink.select();
+        setOnlineStatus("Link ist markiert. Kopiere ihn mit Strg+C.");
+      });
+  } else {
+    ui.inviteLink.select();
+    setOnlineStatus("Link ist markiert. Kopiere ihn mit Strg+C.");
+  }
+});
+dom.getElementById("new-game").addEventListener("click", requestNewGame);
+dom.getElementById("play-again").addEventListener("click", requestNewGame);
 
 syncModeUi();
 createBoard();
-newGame();
+const inviteHostId = new URLSearchParams(window.location.search).get("join");
+if (inviteHostId) {
+  state.mode = "online";
+  ui.mode.value = "online";
+  onlineRole = "guest";
+  newGame();
+  if (/^[A-Za-z0-9_-]{1,128}$/.test(inviteHostId)) {
+    startOnlineGuest(inviteHostId);
+  } else {
+    setOnlineStatus("Dieser Einladungslink ist ungültig.");
+  }
+} else {
+  newGame();
+}
