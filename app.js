@@ -1260,7 +1260,7 @@ function newGame() {
   } else if (state.mode === "online") {
     setStatus(onlineRole === "guest"
       ? "Verbinde mit dem Gastgeber …"
-      : "Erstelle eine Einladung, um mitzuspielen.");
+      : "Warte auf einen weiteren Spieler …");
   } else {
     setStatus(`Setzphase: Setze einen Stein (${state.reserves.white} noch ungesetzt)`);
   }
