@@ -67,6 +67,7 @@ const ui = {
   inviteDetails: dom.getElementById("invite-details"),
   inviteLink: dom.getElementById("invite-link"),
   copyInvite: dom.getElementById("copy-invite"),
+  shareInvite: dom.getElementById("share-invite"),
   inviteQr: dom.getElementById("invite-qr"),
   onlineName: dom.getElementById("online-name"),
   aiLevelSelect: dom.getElementById("ai-level-select"),
@@ -1381,6 +1382,37 @@ ui.copyInvite.addEventListener("click", () => {
         ui.inviteLink.select();
         setOnlineStatus("Link ist markiert. Kopiere ihn mit Strg+C.");
       });
+  } else {
+    ui.inviteLink.select();
+    setOnlineStatus("Link ist markiert. Kopiere ihn mit Strg+C.");
+  }
+});
+ui.shareInvite.addEventListener("click", async () => {
+  if (!ui.inviteLink.value) return;
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: "Mühle – Das Brettspiel",
+        text: "Komm zu meiner Mühle-Partie:",
+        url: ui.inviteLink.value
+      });
+      setOnlineStatus("Einladungslink wurde geteilt.");
+    } catch (error) {
+      if (error && error.name !== "AbortError") {
+        setOnlineStatus("Teilen war nicht möglich. Du kannst den Link kopieren.");
+      }
+    }
+    return;
+  }
+
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(ui.inviteLink.value);
+      setOnlineStatus("Einladungslink wurde kopiert und kann geteilt werden.");
+    } catch {
+      ui.inviteLink.select();
+      setOnlineStatus("Link ist markiert. Kopiere ihn mit Strg+C.");
+    }
   } else {
     ui.inviteLink.select();
     setOnlineStatus("Link ist markiert. Kopiere ihn mit Strg+C.");
