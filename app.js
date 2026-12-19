@@ -126,7 +126,7 @@ function readExperience() {
 }
 
 function getAiLevel() {
-  if (state.aiExperience < 12) return { level: 1, skill: 0.08, label: "Noch sehr unerfahren" };
+  if (state.aiExperience < 12) return { level: 1, skill: 0, label: "Zufällige Züge" };
   if (state.aiExperience < 30) return { level: 2, skill: 0.22, label: "Beginnt zu lernen" };
   if (state.aiExperience < 55) return { level: 3, skill: 0.42, label: "Wird vorsichtiger" };
   if (state.aiExperience < 85) return { level: 4, skill: 0.82, label: "Anspruchsvoll" };
@@ -1162,6 +1162,10 @@ function chooseHardcoreMove(moves) {
 
 function chooseAiMove(moves) {
   const ai = getAiLevel();
+  if (ai.level === 1) {
+    state.aiPlannedRemoval = null;
+    return moves[Math.floor(Math.random() * moves.length)];
+  }
   if (ai.level === 6) {
     return chooseHardcoreMove(moves);
   }
@@ -1184,6 +1188,10 @@ function chooseAiRemoval() {
   const removable = getRemovablePieces("white");
   if (removable.length === 0) return null;
   const ai = getAiLevel();
+  if (ai.level === 1) {
+    state.aiPlannedRemoval = null;
+    return removable[Math.floor(Math.random() * removable.length)];
+  }
   const planned = ai.level === 6 ? state.aiPlannedRemoval : null;
   state.aiPlannedRemoval = null;
   if (removable.includes(planned)) return planned;
