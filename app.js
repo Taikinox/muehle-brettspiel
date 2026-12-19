@@ -43,7 +43,6 @@ const state = {
 
 const PEER_SCRIPT_URL = "https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js";
 const QR_SCRIPT_URL = "https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js";
-const LOBBY_PEER_ID = "muehle-brettspiel-lobby-v1";
 const PEER_SCRIPT_TIMEOUT_MS = 15000;
 const PEER_OPEN_TIMEOUT_MS = 20000;
 const ONLINE_CONNECTION_TIMEOUT_MS = 20000;
@@ -52,7 +51,6 @@ let onlineConnection = null;
 let onlineRole = null;
 let peerScriptPromise = null;
 let qrScriptPromise = null;
-let onlineMatchMode = "invite";
 let onlinePeerOpenTimer = null;
 let onlineConnectionTimer = null;
 
@@ -265,11 +263,8 @@ function syncModeUi() {
   }
   ui.aiLearning.hidden = localGame || onlineGame;
   ui.onlinePanel.hidden = !onlineGame;
-  if (!onlineGame || onlineMatchMode === "lobby") ui.inviteDetails.hidden = true;
-  ui.createInvite.hidden = !onlineGame ||
-    onlineMatchMode === "lobby" ||
-    onlineRole === "guest" ||
-    Boolean(onlinePeer);
+  if (!onlineGame) ui.inviteDetails.hidden = true;
+  ui.createInvite.hidden = !onlineGame || onlineRole === "guest" || Boolean(onlinePeer);
 }
 
 function getLocalOnlinePlayer() {
@@ -423,19 +418,11 @@ function createPeer(role, hostId = null, peerId = null) {
         inviteUrl.searchParams.delete("join");
         inviteUrl.searchParams.set("join", peerId);
         inviteUrl.hash = "";
-        if (onlineMatchMode === "lobby") {
-          ui.inviteLink.value = "";
-          ui.inviteDetails.hidden = true;
-          ui.inviteQr.innerHTML = "";
-          ui.createInvite.hidden = true;
-          setOnlineStatus("Du wartest auf den nächsten Spieler in der Lobby …");
-        } else {
-          ui.inviteLink.value = inviteUrl.href;
-          ui.inviteDetails.hidden = false;
-          ui.createInvite.hidden = true;
-          setOnlineStatus("Du wartest auf deinen eingeladenen Spieler …");
-          renderInviteQr(inviteUrl.href);
-        }
+        ui.inviteLink.value = inviteUrl.href;
+        ui.inviteDetails.hidden = false;
+        ui.createInvite.hidden = true;
+        setOnlineStatus("Du wartest auf deinen eingeladenen Spieler …");
+        renderInviteQr(inviteUrl.href);
       } else {
         const connection = peer.connect(hostId, { reliable: true });
         bindOnlineConnection(connection, "guest");
@@ -455,16 +442,6 @@ function createPeer(role, hostId = null, peerId = null) {
     peer.on("error", error => {
       if (peer !== onlinePeer) return;
       clearOnlinePeerOpenTimer();
-      if (role === "host" && onlineMatchMode === "lobby" &&
-          (error.type === "unavailable-id" || error.message?.includes("ID"))) {
-        peer.destroy();
-        onlinePeer = null;
-        onlineRole = "guest";
-        setOnlineStatus("Lobby gefunden. Du verbindest dich als Spieler …");
-        createPeer("guest", LOBBY_PEER_ID);
-        syncModeUi();
-        return;
-      }
       if (role === "host") ui.createInvite.hidden = false;
       setOnlineStatus(`Online-Verbindung fehlgeschlagen: ${error.message}`);
     });
@@ -477,27 +454,12 @@ function createPeer(role, hostId = null, peerId = null) {
 
 function startOnlineHost() {
   closeOnlineSession();
-  onlineMatchMode = "invite";
   onlineRole = "host";
   ui.createInvite.hidden = true;
   ui.inviteDetails.hidden = true;
   ui.inviteLink.value = "";
   setOnlineStatus("Warte auf einen weiteren Spieler …");
   createPeer("host");
-}
-
-function startLobby() {
-  closeOnlineSession();
-  onlineMatchMode = "lobby";
-  state.mode = "online";
-  onlineRole = "host";
-  ui.inviteDetails.hidden = true;
-  ui.inviteQr.innerHTML = "";
-  ui.inviteLink.value = "";
-  ui.createInvite.hidden = true;
-  setOnlineStatus("Suche oder erstelle die öffentliche Lobby …");
-  createPeer("host", null, LOBBY_PEER_ID);
-  syncModeUi();
 }
 
 function startOnlineGuest(hostId) {
@@ -1380,17 +1342,8 @@ ui.mode.addEventListener("change", () => {
   closeOnlineSession();
   clearJoinParameter();
   state.mode = ui.mode.value;
-  if (state.mode === "lobby") {
-    state.mode = "online";
-  }
   onlineRole = state.mode === "online" ? "host" : null;
   newGame();
-  if (ui.mode.value === "lobby") {
-    startLobby();
-  } else if (state.mode === "online") {
-    onlineMatchMode = "invite";
-    syncModeUi();
-  }
 });
 ui.aiLevelSelect.addEventListener("change", () => {
   const experienceByLevel = [0, 12, 30, 55, 85, 115];
@@ -1442,7 +1395,6 @@ const inviteHostId = new URLSearchParams(window.location.search).get("join");
 if (inviteHostId) {
   state.mode = "online";
   ui.mode.value = "online";
-  onlineMatchMode = "invite";
   onlineRole = "guest";
   newGame();
   if (/^[A-Za-z0-9_-]{1,128}$/.test(inviteHostId)) {
