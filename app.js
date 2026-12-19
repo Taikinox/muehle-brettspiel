@@ -34,7 +34,11 @@ const state = {
   restartTimer: null,
   moveAnimation: null,
   moveAnimationTarget: null,
-  moveAnimationFrame: null
+  moveAnimationFrame: null,
+  onlineNames: {
+    white: readOnlineName("white"),
+    black: readOnlineName("black")
+  }
 };
 
 const PEER_SCRIPT_URL = "https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js";
@@ -61,6 +65,7 @@ const ui = {
   inviteDetails: dom.getElementById("invite-details"),
   inviteLink: dom.getElementById("invite-link"),
   copyInvite: dom.getElementById("copy-invite"),
+  onlineName: dom.getElementById("online-name"),
   aiLevelSelect: dom.getElementById("ai-level-select"),
   board: dom.getElementById("positions"),
   status: dom.getElementById("status"),
@@ -89,6 +94,19 @@ const adjacent = points.map((_, index) => {
   }
   return neighbors;
 });
+
+function readOnlineName(player) {
+  const saved = localStorage.getItem(`muhle-online-name-${player}`);
+  return typeof saved === "string" && saved.trim()
+    ? saved.trim().slice(0, 18)
+    : player === "white" ? "Gastgeber" : "Mitspieler";
+}
+
+function sanitizeOnlineName(name) {
+  return typeof name === "string"
+    ? name.trim().replace(/\s+/g, " ").slice(0, 18)
+    : "";
+}
 
 function readExperience() {
   const levelThreeInitialized = localStorage.getItem("muhle-ai-level-3-initialized");
@@ -225,9 +243,15 @@ function syncModeUi() {
   if (onlineGame) {
     const guest = onlineRole === "guest";
     ui.whiteCaption.textContent = guest ? "Dein Gegner" : "Du spielst";
-    ui.whiteName.textContent = guest ? "Weiß · Gastgeber" : "Weiß";
+    ui.whiteName.textContent = guest
+      ? `Weiß · ${state.onlineNames.white}`
+      : `Weiß · ${state.onlineNames.white}`;
     ui.blackCaption.textContent = guest ? "Du spielst" : "Eingeladener Spieler";
-    ui.blackName.textContent = guest ? "Schwarz" : "Schwarz · Mitspieler";
+    ui.blackName.textContent = guest
+      ? `Schwarz · ${state.onlineNames.black}`
+      : `Schwarz · ${state.onlineNames.black}`;
+    const localPlayer = getLocalOnlinePlayer();
+    ui.onlineName.value = state.onlineNames[localPlayer];
   } else {
     ui.whiteCaption.textContent = localGame ? "Spieler 1" : "Du spielst";
     ui.whiteName.textContent = "Weiß";
@@ -246,6 +270,10 @@ function getLocalOnlinePlayer() {
 
 function setOnlineStatus(message) {
   ui.onlineStatus.textContent = message;
+  ui.onlineStatus.classList.toggle(
+    "waiting",
+    message.includes("wartet") || message.includes("Warte")
+  );
 }
 
 function clearOnlinePeerOpenTimer() {
@@ -338,7 +366,8 @@ function createPeer(role, hostId = null) {
         inviteUrl.hash = "";
         ui.inviteLink.value = inviteUrl.href;
         ui.inviteDetails.hidden = false;
-        setOnlineStatus("Einladung bereit. Sende den Link an deinen Mitspieler.");
+        ui.createInvite.hidden = true;
+        setOnlineStatus("Du wartest auf einen weiteren Spieler …");
       } else {
         const connection = peer.connect(hostId, { reliable: true });
         bindOnlineConnection(connection, "guest");
@@ -374,7 +403,7 @@ function startOnlineHost() {
   ui.createInvite.hidden = true;
   ui.inviteDetails.hidden = true;
   ui.inviteLink.value = "";
-  setOnlineStatus("Einladungslink wird erstellt …");
+  setOnlineStatus("Warte auf einen weiteren Spieler …");
   createPeer("host");
 }
 
@@ -411,6 +440,10 @@ function bindOnlineConnection(connection, role) {
       broadcastOnlineState();
     } else {
       setOnlineStatus("Verbunden. Du spielst Schwarz.");
+      connection.send({
+        type: "player-name",
+        name: state.onlineNames.black
+      });
       connection.send({ type: "request-state" });
     }
     render();
@@ -461,13 +494,26 @@ function isValidOnlineSnapshot(snapshot) {
       snapshot.gameOverReason === "blocked" ||
       snapshot.gameOverReason === "too-few-pieces") &&
     validLastMove(snapshot.lastMove) &&
-    typeof snapshot.status === "string" && snapshot.status.length <= 200;
+    typeof snapshot.status === "string" && snapshot.status.length <= 200 &&
+    snapshot.onlineNames && ["white", "black"].every(player =>
+      typeof snapshot.onlineNames[player] === "string" &&
+      snapshot.onlineNames[player].length <= 18
+    );
 }
 
 function handleOnlineMessage(connection, message) {
   if (connection !== onlineConnection || !message || typeof message !== "object") return;
   if (onlineRole === "host") {
     if (message.type === "request-state") {
+      broadcastOnlineState();
+    } else if (message.type === "player-name" &&
+        typeof message.name === "string") {
+      const name = sanitizeOnlineName(message.name);
+      if (!name) return;
+      state.onlineNames.black = name;
+      localStorage.setItem("muhle-online-name-black", name);
+      syncModeUi();
+      render();
       broadcastOnlineState();
     } else if (message.type === "position" &&
         Number.isInteger(message.index) && message.index >= 0 &&
@@ -498,6 +544,7 @@ function broadcastOnlineState() {
     winner: state.winner,
     gameOverReason: state.gameOverReason,
     lastMove: state.lastMove ? { ...state.lastMove } : null,
+    onlineNames: { ...state.onlineNames },
     status: ui.status.textContent
   });
 }
@@ -523,6 +570,7 @@ function applyOnlineState(snapshot) {
   state.winner = snapshot.winner;
   state.gameOverReason = snapshot.gameOverReason;
   state.lastMove = snapshot.lastMove ? { ...snapshot.lastMove } : null;
+  state.onlineNames = { ...snapshot.onlineNames };
   state.aiThinking = false;
   setStatus(snapshot.status);
   syncModeUi();
@@ -1241,6 +1289,7 @@ ui.mode.addEventListener("change", () => {
   state.mode = ui.mode.value;
   onlineRole = state.mode === "online" ? "host" : null;
   newGame();
+  if (state.mode === "online") startOnlineHost();
 });
 ui.aiLevelSelect.addEventListener("change", () => {
   const experienceByLevel = [0, 12, 30, 55, 85, 115];
@@ -1248,6 +1297,25 @@ ui.aiLevelSelect.addEventListener("change", () => {
   state.aiExperience = experienceByLevel[level - 1];
   localStorage.setItem("muhle-ai-experience", String(state.aiExperience));
   renderExperience();
+});
+ui.onlineName.addEventListener("input", () => {
+  if (state.mode !== "online") return;
+  const localPlayer = getLocalOnlinePlayer();
+  const name = sanitizeOnlineName(ui.onlineName.value);
+  state.onlineNames[localPlayer] = name || (localPlayer === "white" ? "Gastgeber" : "Mitspieler");
+  localStorage.setItem(`muhle-online-name-${localPlayer}`, state.onlineNames[localPlayer]);
+  syncModeUi();
+  render();
+  if (onlineConnection && onlineConnection.open) {
+    if (onlineRole === "host") {
+      broadcastOnlineState();
+    } else {
+      onlineConnection.send({
+        type: "player-name",
+        name: state.onlineNames.black
+      });
+    }
+  }
 });
 ui.createInvite.addEventListener("click", startOnlineHost);
 ui.copyInvite.addEventListener("click", () => {
