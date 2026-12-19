@@ -316,15 +316,18 @@ h1 {
 .rules {
   min-height: 48px;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 0;
   border-top: 1px solid rgba(95,74,54,.14);
   color: var(--muted);
   font-size: 12px;
 }
 
 .rules p { margin: 0; }
+.rules .credit { text-align: left; font-size: 10px; }
 .rules strong { color: var(--ink); }
 .text-button { border: 0; padding: 8px; color: var(--felt); background: transparent; font-size: 12px; font-weight: 800; cursor: pointer; }
 .text-button:hover { text-decoration: underline; }
