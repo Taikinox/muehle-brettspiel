@@ -19,9 +19,14 @@ body {
   min-height: 100vh;
   color: var(--ink);
   font-family: Inter, "Segoe UI", sans-serif;
-  background:
-    radial-gradient(circle at 12% 8%, rgba(255,255,255,.82), transparent 25rem),
-    linear-gradient(140deg, #ebe6da, var(--cream));
+  background-color: #d8d1c1;
+  background-image:
+    linear-gradient(rgba(248,244,232,.34), rgba(248,244,232,.34)),
+    url("Muehlebild.webp");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: cover;
+  background-attachment: fixed;
 }
 
 button { font: inherit; }
